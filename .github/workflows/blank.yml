@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Comparador de Word</title>
+<style>
+  body{font-family:Segoe UI,Arial,sans-serif;max-width:1000px;margin:30px auto;padding:0 16px;background:#f6f7f9;color:#222}
+  .row{display:flex;gap:16px;flex-wrap:wrap}
+  .card{background:#fff;border:1px solid #ddd;border-radius:8px;padding:16px;margin:12px 0;flex:1;min-width:280px}
+  button{background:#1f6feb;color:#fff;border:0;border-radius:6px;padding:10px 18px;font-size:15px;cursor:pointer}
+  .sec{background:#555}
+  .res{padding:12px;border-radius:8px;font-weight:700;font-size:18px;margin:12px 0}
+  .igual{background:#d9f5df;color:#1a7f37} .incomp{background:#fde0e0;color:#c62828}
+  .bloque{background:#fff;border:1px solid #ddd;border-left:6px solid #999;border-radius:6px;padding:8px 12px;margin:8px 0}
+  .b-ok{border-left-color:#1a7f37} .b-1{border-left-color:#c62828} .b-2{border-left-color:#1f6feb} .b-mod{border-left-color:#e6a100}
+  .tag{font-size:12px;font-weight:700;display:block;margin-bottom:4px}
+  del{background:#ffc9c9;text-decoration:line-through} ins{background:#bff0c8;text-decoration:none}
+</style>
+</head>
+<body>
+<h1>Comparador de documentos Word</h1>
+<div class="row">
+  <div class="card"><b>Word 1</b><br><br><input type="file" id="f1" accept=".docx"></div>
+  <div class="card"><b>Word 2</b><br><br><input type="file" id="f2" accept=".docx"></div>
+</div>
+<button id="btn">Comparar</button>
+<button id="dl" class="sec" style="display:none">Descargar resultado (Word)</button>
+<div id="out"></div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/mammoth/1.6.0/mammoth.browser.min.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
+const norm = s => s.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/\s+/g,' ').trim();
+let htmlOut = '';
+
+async function leer(file){
+  const r = await mammoth.extractRawText({arrayBuffer: await file.arrayBuffer()});
+  return r.value.split('\n').map(l => l.trim()).filter(Boolean);
+}
+
+// Diferencia por LCS: devuelve [{t:'=',a,b} | {t:'-',a} | {t:'+',b}]
+function diff(A, B){
+  const n=A.length, m=B.length, nA=A.map(norm), nB=B.map(norm);
+  const dp = Array.from({length:n+1}, () => new Array(m+1).fill(0));
+  for(let i=n-1;i>=0;i--) for(let j=m-1;j>=0;j--)
+    dp[i][j] = nA[i]===nB[j] ? dp[i+1][j+1]+1 : Math.max(dp[i+1][j], dp[i][j+1]);
+  const ops=[]; let i=0,j=0;
+  while(i<n && j<m){
+    if(nA[i]===nB[j]){ ops.push({t:'=',a:A[i],b:B[j]}); i++; j++; }
+    else if(dp[i+1][j] >= dp[i][j+1]) ops.push({t:'-',a:A[i++]});
+    else ops.push({t:'+',b:B[j++]});
+  }
+  while(i<n) ops.push({t:'-',a:A[i++]});
+  while(j<m) ops.push({t:'+',b:B[j++]});
+  return ops;
+}
+
+// Diferencia palabra por palabra, marcando lo borrado (Word 1) y lo agregado (Word 2)
+function diffPalabras(a, b){
+  const ops = diff(a.split(/\s+/), b.split(/\s+/));
+  return ops.map(o => o.t==='=' ? esc(o.b) : o.t==='-' ? `<del>${esc(o.a)}</del>` : `<ins>${esc(o.b)}</ins>`).join(' ');
+}
+
+function comparar(A, B){
+  const ops = diff(A, B), items = [];
+  for(let k=0;k<ops.length;){
+    if(ops[k].t==='='){ items.push({tipo:'ok', txt:esc(ops[k].a)}); k++; continue; }
+    const dels=[], adds=[];
+    while(k<ops.length && ops[k].t==='-') dels.push(ops[k++].a);
+    while(k<ops.length && ops[k].t==='+') adds.push(ops[k++].b);
+    const p = Math.min(dels.length, adds.length);
+    for(let x=0;x<p;x++) items.push({tipo:'mod', txt:diffPalabras(dels[x], adds[x])});
+    for(let x=p;x<dels.length;x++) items.push({tipo:'solo1', txt:esc(dels[x])});
+    for(let x=p;x<adds.length;x++) items.push({tipo:'solo2', txt:esc(adds[x])});
+  }
+  return items;
+}
+
+const ETQ = {
+  ok:['b-ok','IGUAL en ambos'],
+  mod:['b-mod','MODIFICADO (rojo = solo en Word 1, verde = solo en Word 2)'],
+  solo1:['b-1','SOLO EN WORD 1 (no está en Word 2)'],
+  solo2:['b-2','SOLO EN WORD 2 (no está en Word 1)']
+};
+
+$('btn').onclick = async () => {
+  const f1=$('f1').files[0], f2=$('f2').files[0];
+  if(!f1||!f2){ $('out').innerHTML='<p>Sube Word 1 y Word 2.</p>'; return; }
+  const [A,B] = await Promise.all([leer(f1), leer(f2)]);
+  const items = comparar(A,B);
+  const dif = items.filter(i => i.tipo!=='ok').length;
+  const iguales = items.length - dif;
+  let h = dif===0
+    ? '<div class="res igual">✔ Los documentos son IGUALES</div>'
+    : `<div class="res incomp">✘ INCOMPATIBILIDADES: ${dif} diferencia(s) · ${iguales} párrafo(s) igual(es)</div>`;
+  for(const it of items){
+    const [c,t] = ETQ[it.tipo];
+    h += `<div class="bloque ${c}"><span class="tag">${t}</span>${it.txt}</div>`;
+  }
+  $('out').innerHTML = h;
+  htmlOut = `<html><head><meta charset="utf-8"><style>del{background:#ffc9c9}ins{background:#bff0c8}</style></head><body><h1>Comparación: ${esc(f1.name)} vs ${esc(f2.name)}</h1>${h}</body></html>`;
+  $('dl').style.display='inline-block';
+};
+
+$('dl').onclick = () => {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob(['\ufeff',htmlOut],{type:'application/msword'}));
+  a.download = 'comparacion.doc';
+  a.click();
+};
+</script>
+</body>
+</html>
