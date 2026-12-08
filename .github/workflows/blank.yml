@@ -12,6 +12,7 @@
   .sec{background:#555}
   .res{padding:12px;border-radius:8px;font-weight:700;font-size:18px;margin:12px 0}
   .igual{background:#d9f5df;color:#1a7f37} .incomp{background:#fde0e0;color:#c62828}
+  .error{background:#fff3cd;color:#7a5200;padding:10px;border-radius:6px;margin:12px 0}
   .bloque{background:#fff;border:1px solid #ddd;border-left:6px solid #999;border-radius:6px;padding:8px 12px;margin:8px 0}
   .b-ok{border-left-color:#1a7f37} .b-1{border-left-color:#c62828} .b-2{border-left-color:#1f6feb} .b-mod{border-left-color:#e6a100}
   .tag{font-size:12px;font-weight:700;display:block;margin-bottom:4px}
@@ -28,7 +29,10 @@
 <button id="dl" class="sec" style="display:none">Descargar resultado (Word)</button>
 <div id="out"></div>
 
-<script src="https://cdnjs.cloudflare.com/ajax/libs/mammoth/1.6.0/mammoth.browser.min.js"></script>
+<!-- Librería para leer Word, con CDN de respaldo -->
+<script src="https://cdn.jsdelivr.net/npm/mammoth@1.6.0/mammoth.browser.min.js"></script>
+<script>window.mammoth || document.write('<script src="https://cdnjs.cloudflare.com/ajax/libs/mammoth/1.6.0/mammoth.browser.min.js"><\/script>')</script>
+
 <script>
 const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
@@ -36,7 +40,12 @@ const norm = s => s.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,''
 let htmlOut = '';
 
 async function leer(file){
-  const r = await mammoth.extractRawText({arrayBuffer: await file.arrayBuffer()});
+  if (typeof mammoth === 'undefined')
+    throw new Error('No se cargó la librería para leer Word. Revisa tu conexión a internet y recarga la página.');
+  if (!file.name.toLowerCase().endsWith('.docx'))
+    throw new Error('"' + file.name + '" no es .docx. Guárdalo como Word (.docx) y vuelve a cargarlo.');
+  const buf = await file.arrayBuffer();
+  const r = await mammoth.extractRawText({ arrayBuffer: buf });
   return r.value.split('\n').map(l => l.trim()).filter(Boolean);
 }
 
@@ -57,7 +66,6 @@ function diff(A, B){
   return ops;
 }
 
-// Diferencia palabra por palabra, marcando lo borrado (Word 1) y lo agregado (Word 2)
 function diffPalabras(a, b){
   const ops = diff(a.split(/\s+/), b.split(/\s+/));
   return ops.map(o => o.t==='=' ? esc(o.b) : o.t==='-' ? `<del>${esc(o.a)}</del>` : `<ins>${esc(o.b)}</ins>`).join(' ');
@@ -86,22 +94,27 @@ const ETQ = {
 };
 
 $('btn').onclick = async () => {
-  const f1=$('f1').files[0], f2=$('f2').files[0];
-  if(!f1||!f2){ $('out').innerHTML='<p>Sube Word 1 y Word 2.</p>'; return; }
-  const [A,B] = await Promise.all([leer(f1), leer(f2)]);
-  const items = comparar(A,B);
-  const dif = items.filter(i => i.tipo!=='ok').length;
-  const iguales = items.length - dif;
-  let h = dif===0
-    ? '<div class="res igual">✔ Los documentos son IGUALES</div>'
-    : `<div class="res incomp">✘ INCOMPATIBILIDADES: ${dif} diferencia(s) · ${iguales} párrafo(s) igual(es)</div>`;
-  for(const it of items){
-    const [c,t] = ETQ[it.tipo];
-    h += `<div class="bloque ${c}"><span class="tag">${t}</span>${it.txt}</div>`;
+  try {
+    const f1=$('f1').files[0], f2=$('f2').files[0];
+    if(!f1||!f2) throw new Error('Sube Word 1 y Word 2.');
+    $('out').innerHTML = '<p>Comparando…</p>';
+    const [A,B] = await Promise.all([leer(f1), leer(f2)]);
+    const items = comparar(A,B);
+    const dif = items.filter(i => i.tipo!=='ok').length;
+    const iguales = items.length - dif;
+    let h = dif===0
+      ? '<div class="res igual">✔ Los documentos son IGUALES</div>'
+      : `<div class="res incomp">✘ INCOMPATIBILIDADES: ${dif} diferencia(s) · ${iguales} párrafo(s) igual(es)</div>`;
+    for(const it of items){
+      const [c,t] = ETQ[it.tipo];
+      h += `<div class="bloque ${c}"><span class="tag">${t}</span>${it.txt}</div>`;
+    }
+    $('out').innerHTML = h;
+    htmlOut = `<html><head><meta charset="utf-8"><style>del{background:#ffc9c9}ins{background:#bff0c8}</style></head><body><h1>Comparación: ${esc(f1.name)} vs ${esc(f2.name)}</h1>${h}</body></html>`;
+    $('dl').style.display='inline-block';
+  } catch (e) {
+    $('out').innerHTML = '<div class="error">⚠ ' + esc(e.message) + '</div>';
   }
-  $('out').innerHTML = h;
-  htmlOut = `<html><head><meta charset="utf-8"><style>del{background:#ffc9c9}ins{background:#bff0c8}</style></head><body><h1>Comparación: ${esc(f1.name)} vs ${esc(f2.name)}</h1>${h}</body></html>`;
-  $('dl').style.display='inline-block';
 };
 
 $('dl').onclick = () => {
